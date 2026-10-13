@@ -1,0 +1,15 @@
+{
+  "appId": "com.ayusht28.familyledger",
+  "appName": "Family Ledger",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#FAFAF9"
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "initialViewportFitValueHint": "cover",
+      "style": "DEFAULT"
+    }
+  }
+}

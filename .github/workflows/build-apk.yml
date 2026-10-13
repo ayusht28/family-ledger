@@ -1,0 +1,98 @@
+# Builds the Android APK in the cloud on every push to main (or when you click
+# "Run workflow" on the Actions tab). Download it from the run's "Artifacts" section.
+#
+# Needs these repository secrets (Settings → Secrets and variables → Actions):
+#   VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID,
+#   VITE_FIREBASE_STORAGE_BUCKET, VITE_FIREBASE_MESSAGING_SENDER_ID, VITE_FIREBASE_APP_ID
+
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # Capacitor 8's Android project compiles with Java 21.
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Fail early with a clear message instead of shipping an APK that shows "Setup needed".
+      - name: Check Firebase secrets are set
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+        run: |
+          if [ -z "$VITE_FIREBASE_API_KEY" ] || [ -z "$VITE_FIREBASE_PROJECT_ID" ] || [ -z "$VITE_FIREBASE_APP_ID" ]; then
+            echo "::error::Firebase secrets are missing. Add them under Settings → Secrets and variables → Actions (see SETUP.md)."
+            exit 1
+          fi
+
+      - name: Build the web app
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+        run: npm run build
+
+      # The android/ folder isn't committed; it's generated fresh from Capacitor's template each build.
+      - name: Generate the Android project and app icons
+        run: |
+          npx cap add android
+          npx capacitor-assets generate --android --iconBackgroundColor '#C6F15C' --splashBackgroundColor '#FAFAF9' --splashBackgroundColorDark '#0B0B0C'
+          npx cap sync android
+
+      # Each build gets a higher version number, so phones always accept it as an update.
+      - name: Set version number from build number
+        run: |
+          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+
+      # Why a committed debug key: Android only lets you install an update over the
+      # old app if both are signed with the same key. GitHub's runners make a new random
+      # debug key every time, which would force Mom to uninstall before every update.
+      - name: Use the project's fixed signing key
+        run: |
+          mkdir -p ~/.android
+          cp keystore/family-debug.keystore ~/.android/debug.keystore
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Name the APK by build number
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk "family-ledger-build-${{ github.run_number }}.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: family-ledger-apk
+          path: family-ledger-build-*.apk
+          retention-days: 30
